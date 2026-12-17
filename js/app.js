@@ -14,7 +14,13 @@ const STORE = {
   weatherOn: 'sleepcalc-weather-on',     // '0' when the forecast is turned off
   weatherUnit: 'sleepcalc-weather-unit', // 'F' | 'C'; absent = automatic
   weatherCity: 'sleepcalc-weather-city', // chosen city as JSON; absent = automatic
+  goal: 'sleepcalc-sleep-goal',          // '4' | '5' | '6' cycles, or 'custom'
+  goalCustom: 'sleepcalc-sleep-goal-custom', // custom sleep goal in minutes
+  extraOn: 'sleepcalc-extra-on',         // '1' when the extra sleep option is shown
+  extraMin: 'sleepcalc-extra-minutes',   // extra sleep option in minutes
 };
+const GOALS = ['4', '5', '6', 'custom'];
+const GOAL_MIN = 240, GOAL_MAX = 720, GOAL_STEP = 15; // custom goal range (4 to 12 hr)
 
 const THEMES = ['light', 'dark', 'system']; // valid theme choices
 const darkMql = window.matchMedia('(prefers-color-scheme: dark)'); // live OS dark-mode query
@@ -22,6 +28,12 @@ const darkMql = window.matchMedia('(prefers-color-scheme: dark)'); // live OS da
 /* ---------- State (persisted) ---------- */
 let fallMinutes = clampInt(localStorage.getItem(STORE.fall), 0, 45, 15);
 let timeFormat = localStorage.getItem(STORE.format) === '24' ? '24' : '12';
+// Sleep the user feels best on: a cycle count, or 'custom' (goalCustomMin minutes).
+let goalPref = GOALS.includes(localStorage.getItem(STORE.goal)) ? localStorage.getItem(STORE.goal) : '5';
+let goalCustomMin = roundGoal(clampInt(localStorage.getItem(STORE.goalCustom), GOAL_MIN, GOAL_MAX, 480));
+// One more sleep length of the user's choosing, listed alongside the rest.
+let extraOn = localStorage.getItem(STORE.extraOn) === '1';
+let extraMin = roundGoal(clampInt(localStorage.getItem(STORE.extraMin), GOAL_MIN, GOAL_MAX, 360));
 // User's chosen preference; the effective theme is resolved in applyTheme().
 let themePref = THEMES.includes(localStorage.getItem(STORE.theme))
   ? localStorage.getItem(STORE.theme)
@@ -106,20 +118,62 @@ function applyTheme() {
   );
 }
 
+/* ---------- Android system bar insets ---------- */
+// Inside the app the page paints behind transparent status and navigation bars.
+// MainActivity reports how much of each edge they cover; styles.css pads by it.
+window.applyAndroidInsets = function (insets) {
+  const s = document.documentElement.style;
+  ['top', 'right', 'bottom', 'left'].forEach((side) =>
+    s.setProperty(`--android-inset-${side}`, `${Number(insets[side]) || 0}px`)
+  );
+};
+// Read once up front so the first frame is already clear of the bars.
+if (window.AndroidBars && window.AndroidBars.insets) {
+  try { window.applyAndroidInsets(JSON.parse(window.AndroidBars.insets())); } catch (e) { /* pushed later */ }
+}
+
+/* ---------- Sleep goal ---------- */
+function roundGoal(mins) {
+  return Math.round(mins / GOAL_STEP) * GOAL_STEP;
+}
+
+// Minutes of sleep the recommended option should give.
+function goalMinutes() {
+  return goalPref === 'custom' ? goalCustomMin : Number(goalPref) * CYCLE_MIN;
+}
+
+// The options to list, most sleep first: the standard cycle counts, plus the
+// goal and the extra option when they aren't already listed. The option
+// matching the goal is the recommended one.
+function sleepOptions() {
+  const goal = goalMinutes();
+  const opts = CYCLES.map((cycles) => ({ minutes: cycles * CYCLE_MIN, cycles }));
+  const add = (mins) => {
+    if (!opts.some((o) => o.minutes === mins)) opts.push({ minutes: mins, cycles: mins / CYCLE_MIN });
+  };
+  add(goal);
+  if (extraOn) add(extraMin);
+  opts.sort((a, b) => b.minutes - a.minutes);
+  const pipCount = Math.max(MAX_CYCLES, ...opts.map((o) => Math.ceil(o.cycles)));
+  return opts.map((o) => ({ ...o, recommended: o.minutes === goal, pipCount }));
+}
+
 /* ---------- Build a result row ---------- */
-// Make one time option card; `recommended` flags the highlighted 5-cycle pick.
-function resultRow(time, cycles, recommended) {
-  const totalSleep = cycles * CYCLE_MIN;
-  // One bar per possible cycle, filled up to this option's count.
-  const pips = Array.from({ length: MAX_CYCLES }, (_, i) =>
-    `<span class="pip${i < cycles ? ' on' : ''}"></span>`
+// Make one time option card for an entry from sleepOptions().
+function resultRow(time, opt) {
+  const { cycles, minutes, recommended, pipCount } = opt;
+  // One bar per cycle, filled up to this option's count (whole cycles only).
+  const pips = Array.from({ length: pipCount }, (_, i) =>
+    `<span class="pip${i < Math.floor(cycles) ? ' on' : ''}"></span>`
   ).join('');
+  // A custom amount that isn't whole cycles is labelled as such.
+  const what = Number.isInteger(cycles) ? `${cycles} cycles` : 'Custom';
   const row = document.createElement('div');
   row.className = 'result' + (recommended ? ' recommended' : '');
   row.innerHTML = `
     <div class="result-main">
       <span class="result-time">${timeHTML(time)}</span>
-      <span class="result-meta">${cycles} cycles &middot; ${formatDuration(totalSleep)} of sleep</span>
+      <span class="result-meta"><span class="result-cycles">${what}</span><span class="result-dot"> &middot; </span><span class="result-dur">${formatDuration(minutes)} of sleep</span></span>
     </div>
     <div class="result-side">
       ${recommended ? '<span class="result-tag">Recommended</span>' : ''}
@@ -131,23 +185,27 @@ function resultRow(time, cycles, recommended) {
 
 /* ---------- Shared calculations ---------- */
 // Add wake-up options for someone going to bed at `bedtime`.
-// wake = bedtime + time to fall asleep + whole cycles. 5 cycles is recommended.
+// wake = bedtime + time to fall asleep + sleep. The sleep goal is recommended.
 function appendWakeTimes(container, bedtime) {
+  // Listed most sleep first, which is the latest time first; the desktop row
+  // flips these so times read left to right in clock order.
+  container.classList.add('wake-list');
   const asleepAt = new Date(bedtime.getTime() + fallMinutes * 60000);
-  CYCLES.forEach((cycles) => {
-    const wake = new Date(asleepAt.getTime() + cycles * CYCLE_MIN * 60000);
-    container.appendChild(resultRow(wake, cycles, cycles === 5));
+  sleepOptions().forEach((opt) => {
+    const wake = new Date(asleepAt.getTime() + opt.minutes * 60000);
+    container.appendChild(resultRow(wake, opt));
   });
 }
 
 // Add bedtime options for someone who must wake at `wake`, and return the
-// recommended (5-cycle) bedtime. bedtime = wake - whole cycles - time to fall asleep.
+// recommended bedtime. bedtime = wake - sleep - time to fall asleep.
 function appendBedtimes(container, wake) {
+  container.classList.remove('wake-list'); // bedtimes already run earliest first
   let recommended = null;
-  CYCLES.forEach((cycles) => {
-    const bed = new Date(wake.getTime() - (cycles * CYCLE_MIN + fallMinutes) * 60000);
-    if (cycles === 5) recommended = bed;
-    container.appendChild(resultRow(bed, cycles, cycles === 5));
+  sleepOptions().forEach((opt) => {
+    const bed = new Date(wake.getTime() - (opt.minutes + fallMinutes) * 60000);
+    if (opt.recommended) recommended = bed;
+    container.appendChild(resultRow(bed, opt));
   });
   return recommended;
 }
@@ -207,6 +265,9 @@ const WEATHER_ICONS = {
   storm: '<path d="M6 16.33A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 .5 8.97"/><path d="m13 12-3 5h4l-3 5"/>',
 };
 
+// Partial ring, spun by CSS while the forecast loads.
+const WEATHER_SPINNER = '<path class="weather-spinner" d="M21 12a9 9 0 1 1-6.22-8.56" />';
+
 /* Weather settings (persisted) */
 let weatherOn = localStorage.getItem(STORE.weatherOn) !== '0';   // on unless turned off
 let weatherUnit = ['F', 'C'].includes(localStorage.getItem(STORE.weatherUnit))
@@ -216,6 +277,7 @@ let weatherCity = readSavedCity(); // { name, region, lat, lon, country }, or nu
 
 let weather = readCachedWeather(); // { at, key, place, country, daily (°C) } or null
 let weatherLoading = false;
+let weatherFailed = false; // last fetch failed; the card offers a retry until one works
 
 function readSavedCity() {
   try {
@@ -290,6 +352,8 @@ async function loadWeather(force = false) {
   const key = locationKey();
   if (!force && weather && weather.key === key && Date.now() - weather.at < WEATHER_FRESH_MS) return;
   weatherLoading = true;
+  weatherFailed = false;
+  if (isWakePanelActive()) renderWeather(); // show the loading pill straight away
   try {
     const loc = weatherCity
       ? { lat: weatherCity.lat, lon: weatherCity.lon, place: weatherCity.name, country: weatherCity.country }
@@ -310,6 +374,7 @@ async function loadWeather(force = false) {
     }
   } catch {
     // Offline or blocked: keep showing the cached forecast, if there is one.
+    weatherFailed = true;
   } finally {
     weatherLoading = false;
   }
@@ -338,11 +403,29 @@ function isoDate(d) {
 function renderWeather() {
   const card = document.getElementById('weather');
   const d = weatherOn && weather && weather.key === locationKey() && weather.daily;
-  const wake = new Date(Date.now() + (fallMinutes + 5 * CYCLE_MIN) * 60000);
+  const wake = new Date(Date.now() + (fallMinutes + goalMinutes()) * 60000);
   const i = d ? d.time.indexOf(isoDate(wake)) : -1;
-  if (i < 0 || d.temperature_2m_max[i] == null) {
+  if (!weatherOn) {
     card.hidden = true;
     return;
+  }
+  if (i < 0 || d.temperature_2m_max[i] == null) {
+    // No forecast yet: keep the pill in place, loading (or offering a retry).
+    const loading = !weatherFailed;
+    card.classList.add('pending');
+    card.setAttribute('aria-busy', String(loading));
+    setWeatherOpen(false);
+    document.getElementById('weather-line-icon').innerHTML =
+      loading ? WEATHER_SPINNER : WEATHER_ICONS.cloud;
+    document.getElementById('weather-line').textContent =
+      loading ? 'Loading weather…' : 'Couldn’t load weather. Tap to retry';
+    card.hidden = false;
+    return;
+  }
+  if (card.classList.contains('pending')) {
+    card.classList.remove('pending');
+    card.removeAttribute('aria-busy');
+    setWeatherOpen(localStorage.getItem(STORE.weatherOpen) === '1');
   }
 
   const today = new Date();
@@ -696,6 +779,41 @@ function syncFallUI() {
   document.getElementById('fall-value').textContent = fallMinutes;
 }
 
+/* ---------- Extra sleep option setting ---------- */
+function syncExtraUI() {
+  document.getElementById('extra-switch').checked = extraOn;
+  document.getElementById('extra-custom').hidden = !extraOn;
+  const slider = document.getElementById('extra-slider');
+  slider.value = extraMin;
+  slider.style.setProperty('--fill', `${((extraMin - GOAL_MIN) / (GOAL_MAX - GOAL_MIN)) * 100}%`);
+  document.getElementById('extra-value').textContent = formatDuration(extraMin);
+  document.getElementById('extra-sub').textContent = !extraOn
+    ? 'Add one more amount of sleep to the list of times'
+    : extraMin % CYCLE_MIN !== 0
+      ? 'This doesn’t end on a full sleep cycle, so you may wake up a little groggy'
+      : 'Listed with the other times';
+}
+
+/* ---------- Sleep goal setting ---------- */
+// Reflect the sleep goal in its buttons, the custom slider and the hint below the label.
+function syncGoalUI() {
+  document.querySelectorAll('#goal-seg .seg-opt').forEach((b) => {
+    const on = b.dataset.goal === goalPref;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+  const custom = goalPref === 'custom';
+  document.getElementById('goal-custom').hidden = !custom;
+  const slider = document.getElementById('goal-slider');
+  slider.value = goalCustomMin;
+  slider.style.setProperty('--fill', `${((goalCustomMin - GOAL_MIN) / (GOAL_MAX - GOAL_MIN)) * 100}%`);
+  document.getElementById('goal-value').textContent = formatDuration(goalCustomMin);
+  document.getElementById('goal-sub').textContent =
+    custom && goalCustomMin % CYCLE_MIN !== 0
+      ? 'This doesn’t end on a full sleep cycle, so you may wake up a little groggy'
+      : 'Sets which time is marked Recommended';
+}
+
 /* ---------- Delete data / reset ---------- */
 // Clear saved settings and return the app to its first-run defaults.
 function deleteData() {
@@ -707,11 +825,17 @@ function deleteData() {
   // Restore in-memory state to the same defaults used on first load.
   fallMinutes = 15;
   timeFormat = '12';
+  goalPref = '5';
+  goalCustomMin = 480;
+  extraOn = false;
+  extraMin = 360;
   themePref = 'system';
 
   // Reflect the reset across the settings UI and results.
   applyTheme(); // also re-highlights the theme buttons
   syncFallUI();
+  syncGoalUI();
+  syncExtraUI();
   document.querySelectorAll('#format-seg .seg-opt').forEach((b) =>
     b.classList.toggle('active', b.dataset.fmt === timeFormat)
   );
@@ -735,6 +859,8 @@ function init() {
 
   // Init settings UI
   syncFallUI();
+  syncGoalUI();
+  syncExtraUI();
   document.querySelectorAll('#format-seg .seg-opt').forEach((b) =>
     b.classList.toggle('active', b.dataset.fmt === timeFormat)
   );
@@ -771,6 +897,36 @@ function init() {
     fallMinutes = parseInt(e.target.value, 10);
     syncFallUI();
     localStorage.setItem(STORE.fall, fallMinutes);
+    renderActive();
+  });
+
+  // Sleep goal: preset cycle counts or a custom amount
+  document.getElementById('goal-seg').addEventListener('click', (e) => {
+    const btn = e.target.closest('.seg-opt');
+    if (!btn) return;
+    goalPref = btn.dataset.goal;
+    localStorage.setItem(STORE.goal, goalPref);
+    syncGoalUI();
+    renderActive();
+  });
+  document.getElementById('goal-slider').addEventListener('input', (e) => {
+    goalCustomMin = roundGoal(parseInt(e.target.value, 10));
+    localStorage.setItem(STORE.goalCustom, goalCustomMin);
+    syncGoalUI();
+    renderActive();
+  });
+
+  // Extra sleep option: on/off and its length
+  document.getElementById('extra-switch').addEventListener('change', (e) => {
+    extraOn = e.target.checked;
+    localStorage.setItem(STORE.extraOn, extraOn ? '1' : '0');
+    syncExtraUI();
+    renderActive();
+  });
+  document.getElementById('extra-slider').addEventListener('input', (e) => {
+    extraMin = roundGoal(parseInt(e.target.value, 10));
+    localStorage.setItem(STORE.extraMin, extraMin);
+    syncExtraUI();
     renderActive();
   });
 
@@ -819,6 +975,11 @@ function init() {
   // with a forecast more than an hour old.
   setWeatherOpen(localStorage.getItem(STORE.weatherOpen) === '1');
   document.getElementById('weather-toggle').addEventListener('click', () => {
+    // No forecast yet: nothing to open. After a failure a tap tries again.
+    if (document.getElementById('weather').classList.contains('pending')) {
+      if (!weatherLoading) loadWeather(true);
+      return;
+    }
     const open = !document.getElementById('weather').classList.contains('open');
     setWeatherOpen(open);
     localStorage.setItem(STORE.weatherOpen, open ? '1' : '0');

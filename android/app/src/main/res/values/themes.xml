@@ -3,11 +3,16 @@
     <!-- A light framework theme by day and a dark one at night (values-night).
          With targetSdk 33+ the WebView reports prefers-color-scheme from this,
          which is what the page's "System" theme option reads. The window
-         background matches the page so there is no flash before it paints. -->
+         background matches the page so there is no flash before it paints.
+
+         Both bars are transparent and the page paints behind them (see
+         MainActivity.applyEdgeToEdge); BarsBridge sets their icon colours. -->
     <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/window_bg</item>
-        <item name="android:statusBarColor">@color/bar_top</item>
-        <item name="android:navigationBarColor">@color/bar_bottom</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
+        <!-- Paint into the cutout on notched phones rather than letterboxing it. -->
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
     </style>
 </resources>

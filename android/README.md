@@ -17,8 +17,11 @@ minus everything this app doesn't need (notifications, the native launch screen)
   APK already has every file, and a cache would serve stale ones after an update).
 - **Theme:** a light framework theme by day and a dark one at night. With
   targetSdk 34 the WebView reports `prefers-color-scheme` from it, which the
-  page's "System" setting reads. The page tints the status and navigation bars
-  through `window.AndroidBars.setBars` whenever its theme changes.
+  page's "System" setting reads. The app draws edge to edge: both system bars
+  are transparent and the sky runs behind them. `MainActivity` passes the bar
+  sizes to the page (`window.applyAndroidInsets`, read by css/styles.css), and
+  the page sets the bar icon colour through `window.AndroidBars.setBars`
+  whenever its theme changes.
 - **Back** asks the page first (`window.handleBack`), which closes Settings if
   it's open; otherwise back leaves the app.
 - **Updates:** Settings shows "Check for updates" inside the app only. It asks

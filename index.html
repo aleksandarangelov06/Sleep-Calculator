@@ -211,6 +211,43 @@
           </div>
         </div>
 
+        <!-- Sleep goal: which option gets the Recommended tag. Custom adds its own
+             option when the amount isn't a whole number of cycles. -->
+        <div class="setting-row">
+          <div class="setting-text">
+            <div class="setting-label">Sleep you feel best on</div>
+            <div class="setting-sub" id="goal-sub">Sets which time is marked Recommended</div>
+          </div>
+          <div class="segmented" id="goal-seg" role="group" aria-label="Sleep you feel best on">
+            <button class="seg-opt" data-goal="4">6 hr</button>
+            <button class="seg-opt active" data-goal="5">7.5 hr</button>
+            <button class="seg-opt" data-goal="6">9 hr</button>
+            <button class="seg-opt" data-goal="custom">Custom</button>
+          </div>
+          <div class="slider-row" id="goal-custom" hidden>
+            <input type="range" id="goal-slider" min="240" max="720" step="15" value="480" aria-label="Hours of sleep" />
+            <span class="slider-value" id="goal-value">8 hr</span>
+          </div>
+        </div>
+
+        <!-- Extra option: one more sleep length of the user's choosing, always listed -->
+        <div class="setting-row">
+          <div class="setting-split">
+            <div class="setting-text">
+              <div class="setting-label">Extra sleep option</div>
+              <div class="setting-sub" id="extra-sub">Add one more amount of sleep to the list of times</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" role="switch" id="extra-switch" aria-label="Show an extra sleep option" />
+              <span class="switch-track" aria-hidden="true"></span>
+            </label>
+          </div>
+          <div class="slider-row" id="extra-custom" hidden>
+            <input type="range" id="extra-slider" min="240" max="720" step="15" value="360" aria-label="Hours of sleep for the extra option" />
+            <span class="slider-value" id="extra-value">6 hr</span>
+          </div>
+        </div>
+
         <div class="setting-row">
           <div class="setting-text">
             <div class="setting-label">Time format</div>
@@ -284,7 +321,7 @@
         <img class="drawer-logo" src="images/pwa-icon.svg" alt="Alek Studios logo" width="40" height="40" />
         <div class="drawer-footer-text">
           <div class="studio-name">Alek Studios</div>
-          <div class="app-version">Version 1.2</div>
+          <div class="app-version">Version 1.3</div>
         </div>
       </footer>
     </div>

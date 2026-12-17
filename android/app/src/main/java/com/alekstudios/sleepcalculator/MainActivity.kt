@@ -11,8 +11,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.view.View
-import android.view.WindowInsetsController
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -20,6 +18,9 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
 import java.io.File
 import java.io.IOException
@@ -67,6 +68,17 @@ class MainActivity : Activity() {
      */
     @Volatile private var offeredApkUrl: String? = null
 
+    /**
+     * Latest system bar insets in CSS pixels. Read by the page through
+     * [BarsBridge.insets] (a JS thread, hence volatile) and pushed by
+     * [pushInsets] when they change after that.
+     */
+    @Volatile private var insetTopCss = 0f
+    @Volatile private var insetRightCss = 0f
+    @Volatile private var insetBottomCss = 0f
+    @Volatile private var insetLeftCss = 0f
+    private var pageReady = false
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -105,54 +117,101 @@ class MainActivity : Activity() {
                 }
                 return true
             }
+
+            override fun onPageCommitVisible(view: WebView, url: String) {
+                pageReady = true
+                pushInsets()
+            }
         }
         // A WebChromeClient is what makes confirm() show a dialog ("Delete data");
         // without one the WebView answers every dialog as if Cancel was tapped.
         web.webChromeClient = WebChromeClient()
 
         setContentView(web)
+        applyEdgeToEdge()
 
-        // Match the bars to the system theme until the page reports its own
-        // (the in-app theme setting can differ from the system's).
+        // The page paints under the bars, so it needs to know how much of the
+        // top and bottom they cover. Insets can arrive before or after the page
+        // is up, so both paths go through pushInsets.
+        ViewCompat.setOnApplyWindowInsetsListener(web) { _, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+            )
+            val density = resources.displayMetrics.density
+            insetTopCss = bars.top / density
+            insetRightCss = bars.right / density
+            insetBottomCss = bars.bottom / density
+            insetLeftCss = bars.left / density
+            pushInsets()
+            // Returned unconsumed: the WebView still uses them for env(safe-area-inset-*).
+            insets
+        }
+
+        // Match the bar icons to the system theme until the page reports its
+        // own (the in-app theme setting can differ from the system's).
         val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
-        applyBars(getColor(R.color.bar_top), getColor(R.color.bar_bottom), dark = night)
+        applyBarIcons(dark = night)
 
         web.loadUrl(START_URL)
     }
 
     /**
-     * Bound as `window.AndroidBars`. js/app.js calls setBars on every theme
-     * change so the status and navigation bars match the top and bottom of the sky.
+     * Transparent system bars with the page painting behind them, so the sky
+     * runs the full height of the screen (same as Alek Weather).
      */
-    inner class BarsBridge {
-        @JavascriptInterface
-        fun setBars(top: String, bottom: String, dark: Boolean) {
-            val topColor = parseColor(top) ?: return
-            val bottomColor = parseColor(bottom) ?: return
-            runOnUiThread { applyBars(topColor, bottomColor, dark) }
+    private fun applyEdgeToEdge() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // Otherwise the system draws its own translucent scrim behind the
+            // nav bar, which reads as a faint band over the sky.
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
         }
     }
 
-    private fun parseColor(hex: String): Int? =
-        try { Color.parseColor(hex) } catch (_: IllegalArgumentException) { null }
+    /**
+     * Feeds the system bar insets to the page as --android-inset-* on :root.
+     * A WebView only fills env(safe-area-inset-*) from a display cutout, so on
+     * a phone with no notch those read 0 while the bars still cover the page.
+     * css/styles.css takes the larger of the two.
+     */
+    private fun pushInsets() {
+        if (!pageReady) return
+        web.evaluateJavascript(
+            "window.applyAndroidInsets && window.applyAndroidInsets(${barsJson()})",
+            null,
+        )
+    }
 
-    private fun applyBars(top: Int, bottom: Int, dark: Boolean) {
-        window.statusBarColor = top
-        window.navigationBarColor = bottom
-        // Light backgrounds need dark icons, and the other way round.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            window.insetsController?.setSystemBarsAppearance(if (dark) 0 else mask, mask)
-        } else {
-            @Suppress("DEPRECATION")
-            val light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-            @Suppress("DEPRECATION")
-            val flags = window.decorView.systemUiVisibility
-            @Suppress("DEPRECATION")
-            window.decorView.systemUiVisibility = if (dark) flags and light.inv() else flags or light
+    private fun barsJson(): String =
+        """{"top":$insetTopCss,"right":$insetRightCss,"bottom":$insetBottomCss,"left":$insetLeftCss}"""
+
+    /**
+     * Bound as `window.AndroidBars`. js/app.js calls setBars on every theme
+     * change so the bar icons stay legible against the sky, and reads insets()
+     * at startup so the first frame is already clear of the bars.
+     */
+    inner class BarsBridge {
+        /** The bars are transparent now, so only `dark` matters; top/bottom are kept for the page's existing call. */
+        @JavascriptInterface
+        fun setBars(@Suppress("UNUSED_PARAMETER") top: String, @Suppress("UNUSED_PARAMETER") bottom: String, dark: Boolean) {
+            runOnUiThread { applyBarIcons(dark) }
         }
+
+        /** Current system bar insets as `{top,right,bottom,left}` in CSS pixels. */
+        @JavascriptInterface
+        fun insets(): String = barsJson()
+    }
+
+    /** Light backgrounds need dark icons, and the other way round. */
+    private fun applyBarIcons(dark: Boolean) {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        // "Light bars" means dark icons; the naming reads backwards.
+        controller.isAppearanceLightStatusBars = !dark
+        controller.isAppearanceLightNavigationBars = !dark
     }
 
     /**
